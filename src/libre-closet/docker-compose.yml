@@ -1,0 +1,128 @@
+# ============================================================
+# Libre Closet 0.6 (#946, draft 2026-12-19 — NOT verified)
+# - Upstream image lazztech/libre-closet:0.6 (Hub tag API,
+#   measured by the scout 2026-12-19 06:35 JST: amd64
+#   sha256:9098b113d827fd7deab36940115490ce226ed1d5f5591d7025a1b75803314ea9
+#   ~1,049.5 MB / arm64
+#   sha256:1e447c5dc5c9b9b5e5fcb924ddbdce6909188ae3d0dd35ffed6a515786b0247b
+#   ~1,047.5 MB; last_updated 2026-10-05. A 0.6.0 tag also
+#   exists; this package pins the 0.6 tag the scout verified.
+#   AGPL-3.0 (GitHub API + repo LICENSE; upstream-LICENSE.txt
+#   to be saved by the coordinator from
+#   https://raw.githubusercontent.com/lazztech/libre-closet/main/LICENSE).
+# - Single container, one published port: the wardrobe web UI
+#   (3000 inside the container) at http://<NAS>:19561/.
+#   NestJS + Fastify, SQLite by default, local file storage.
+#   No external DB. README: "requires just one, easy to deploy
+#   and host docker container! It defaults to sqlite, and local
+#   filestorage".
+# - Data layout (upstream main branch, read 2026-12-19;
+#   the 0.6 tag's files were NOT re-read — coordinator to
+#   confirm): DATA_PATH defaults to ./data under the workdir
+#   (/app), SQLite file is DATA_PATH/sqlite3.db, app.log is
+#   written to DATA_PATH/app.log, uploads go to local storage
+#   under DATA_PATH. This package binds ONE path:
+#   /Volume1/DockerAppData/__APP_ID__:/app/data and sets
+#   DATA_PATH=/app/data, so DB + uploads + log all persist.
+#   [UNVERIFIED] File-module upload path: the boot check must
+#   confirm uploaded garment photos land under /app/data and
+#   survive a restart.
+# - Non-root: the upstream Dockerfile (docker/Dockerfile, main
+#   branch) has NO USER directive (production stage is
+#   node:22-slim, WORKDIR /app, no HEALTHCHECK, stock start
+#   command runs the compiled server directly with node).
+#   This package therefore sets user: "1000:1000" explicitly.
+#   [UNVERIFIED] Non-root startup has NOT been measured:
+#   the boot check + chroot uid-1000 harness must confirm the
+#   server starts as uid 1000, creates/migrates sqlite3.db and
+#   writes app.log under /app/data, and serves GET / 200.
+#   Known risk class: the image's /app tree is root-owned;
+#   only /app/data is expected to be written, but the harness
+#   must prove no other write path is needed (D18 watch).
+# - Auth (upstream main branch, read 2026-12-19):
+#   AUTH_ENABLED defaults to false and this package sets it
+#   false explicitly, so NO account is required by default and
+#   the wardrobe is open to anyone on the LAN who can reach
+#   the page. Registration / JWT login exist only when the
+#   operator enables AUTH_ENABLED. Keep on a trusted LAN and
+#   never expose to the internet. [UNVERIFIED] Whether any
+#   token is minted while AUTH_ENABLED=false; the auth module
+#   was not fully read. The image carries a baked-in default
+#   JWT secret (Joi default 'ChangeMe!') in its .env; it is
+#   unused while auth is off, and NO secret is set in this
+#   package (a literal secret must never be baked in). If the
+#   operator later enables auth they must set a real secret.
+# - PWA_ENABLED defaults to false; this package sets it false
+#   explicitly (service worker / install prompt off).
+#   SUPPORTER_PROMPT_ENABLED defaults to true; this package
+#   sets it false so the "support the project" nudge modal
+#   does not pop up on a NAS appliance.
+# - External comms (verified from src/weather/weather.service.ts,
+#   main branch, read 2026-12-19): the v0.6 weather-forecast
+#   feature calls https://api.open-meteo.com/v1/forecast with
+#   the outfit-schedule location's latitude/longitude,
+#   temperature unit, timezone=auto, forecast_days=14 (no API
+#   key, no account data), and
+#   https://nominatim.openstreetmap.org/reverse with the same
+#   coordinates for a human-readable place label (User-Agent
+#   LibreCloset). Both are triggered only when the weather
+#   preview on the outfit calendar is used; forecast results
+#   are cached in memory (default 30 min). No telemetry,
+#   analytics or update-check code was searched for in the
+#   full tree — [UNVERIFIED] full-tree grep still to do.
+#   [UNVERIFIED] The CSP in main.ts allows
+#   static.cloudflareinsights.com; whether the self-hosted
+#   pages actually load any Cloudflare beacon was not checked.
+# - No secrets are set in environment on purpose: no password,
+#   no token, no API key, no S3 credentials, no mail
+#   credentials. Email (password reset) and web push are
+#   unconfigured by default and stay off.
+# - No docker.sock is mounted. No privileged mode, host
+#   networking or device access.
+# - Image size is ~1.05 GB per arch — large for a NAS app;
+#   noted in the pool record, accepted as a B candidate.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: lazztech/libre-closet:0.6
+    container_name: __APP_ID__
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Tokyo
+      - DATA_PATH=/app/data
+      - AUTH_ENABLED=false
+      - PWA_ENABLED=false
+      - SUPPORTER_PROMPT_ENABLED=false
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/app/data
+    ports:
+      - "19561:3000"
+    user: "1000:1000"
+    # Healthcheck: the image ships NO HEALTHCHECK and the app
+    # has NO /health endpoint (app.controller.ts, main branch:
+    # GET / renders the index page; no health route exists).
+    # node:22-slim ships no curl/wget, so an HTTP probe is not
+    # available without extra tooling. This package therefore
+    # probes the listening server with a bash /dev/tcp connect
+    # (bash + coreutils timeout are in node:22-slim; the same
+    # probe is used in the community compose example for this
+    # app). It is a real TCP probe of the running server, not a
+    # --version probe. start_period 90s: first start runs DB
+    # migrations and a ~1 GB Node image may be slow on aarch64.
+    # [UNVERIFIED] The boot check must confirm this probe goes
+    # healthy and GET / returns 200; a node-based HTTP GET /
+    # probe is the fallback if /dev/tcp is judged insufficient.
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 10s bash -c ':> /dev/tcp/127.0.0.1/3000' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    stop_grace_period: 30s
+
+x-app-meta:
+  web:
+    port: 19561
+    protocol: http
